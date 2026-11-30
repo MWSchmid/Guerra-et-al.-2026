@@ -1,0 +1,220 @@
+# Some variables
+
+```{sh}
+export PATH="$HOME/miniconda3/bin:$HOME/R-4.2.3/bin:$PATH"
+BASEDIR="/media/pure/SofiaVanMoorsel_Toja"
+HELPERS="$BASEDIR/GitIgnore_helpers"
+RAWDAT="$BASEDIR/GitIgnore_rawData"
+RESULTS="$BASEDIR/GitIgnore_results"
+SCRIPTDIR="$BASEDIR/scripts"
+TEMPDIR="/media/localData/tempSVMtoja"
+mkdir -p $TEMPDIR
+```
+
+# Check the Drought SNPs
+
+```{r}
+myData <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/droughtSNPs.csv", header = TRUE, stringsAsFactors = FALSE)
+mask <- myData$ref == myData$damaged
+myData$alt <- myData$damaged
+myData$alt[mask] <- myData$healthy[mask]
+myData$chrom <- gsub("Backbone_", "Bhaga_Unplaced_", myData$chrom)
+myData$name <- paste(myData$chrom, myData$pos, myData$ref, myData$alt, sep = "__")
+myData$healthyAssocWith <- ifelse(mask, "alt", "ref")
+write.csv(myData[,c("name", "chrom", "pos", "ref", "alt")], "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/droughtSNPs.forCheck.csv", quote = FALSE, row.names = FALSE)
+write.csv(myData[,c("name", "chrom", "pos", "ref", "alt", "healthyAssocWith")], "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/droughtSNPs.complete.csv", quote = FALSE, row.names = FALSE)
+# colors public samples
+sampleTab <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/publicSampleTab.csv", header = TRUE, stringsAsFactors = FALSE, row.names = 1)
+sampleTab$pch <- 16
+sampleTab$color <- c("damaged" = "firebrick3", "healthy" = "chartreuse3")[sampleTab$Phenotype]
+write.csv(sampleTab, "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/publicSampleTab.withColor.csv")
+source("/media/pure/SofiaVanMoorsel_Toja/scripts/colorPalette.R")
+sampleTab <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/publicSampleTab.csv", header = TRUE, stringsAsFactors = FALSE, row.names = 1)
+sampleTab$pch <- 16
+allLocations <- unique(sampleTab$Location)
+groupToColor <- palette36.colors[1:length(allLocations)]; names(groupToColor) <- allLocations
+sampleTab$color <- groupToColor[sampleTab$Location]
+write.csv(sampleTab, "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/publicSampleTab.withLocationColor.csv")
+pdf("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/legend_public.pdf", height = 6, width = 4)
+plot.new()
+legend("center", fill = groupToColor, legend = names(groupToColor))
+invisible(dev.off())
+```
+```{sh}
+zcat $HELPERS/Bhaga_genome.fasta.gz > $TEMPDIR/refGenome.fasta
+python2 $SCRIPTDIR/fitToReference.py $TEMPDIR/refGenome.fasta $HELPERS/droughtSNPs.forCheck.csv > $HELPERS/droughtSNPs.verified.csv
+```
+
+# Download
+
+```{sh}
+cat $BASEDIR/report/PRJEB41889_forDownload.txt | while read LINE; do
+IFS='|' read -ra CURARR <<< "$LINE"
+PREFIX=${CURARR[0]}
+LINKFORWARD=${CURARR[1]}
+LINKREVERSE=${CURARR[2]}
+echo "wget ftp://$LINKFORWARD -O $TEMPDIR/${PREFIX}_R1.fastq.gz"
+echo "wget ftp://$LINKREVERSE -O $TEMPDIR/${PREFIX}_R2.fastq.gz"
+done > download_PE.txt
+
+cat download_PE.txt | parallel -j 12 "{}"
+rm download_PE.txt
+```
+
+# Index genome
+
+```{sh}
+source activate pureIonTorrent
+zcat $HELPERS/Bhaga_genome.fasta.gz > $TEMPDIR/refGenome.fasta
+bwa index $TEMPDIR/refGenome.fasta
+source deactivate
+```
+
+# Do on the fly
+
+```{sh}
+source activate pureIonTorrent
+cat $BASEDIR/report/PRJEB41889_forDownload.txt | while read LINE; do
+IFS='|' read -ra CURARR <<< "$LINE"
+PREFIX=${CURARR[0]}
+LINKFORWARD=${CURARR[1]}
+LINKREVERSE=${CURARR[2]}
+# skip if done
+if [ -f $TEMPDIR/$PREFIX.cram ]; then
+echo "Skipping $PREFIX"
+continue
+fi
+# download
+echo -e "wget ftp://$LINKFORWARD -O $TEMPDIR/$PREFIX.R1.fastq.gz\nwget ftp://$LINKREVERSE -O $TEMPDIR/$PREFIX.R2.fastq.gz" > $TEMPDIR/$PREFIX.download.txt
+cat $TEMPDIR/$PREFIX.download.txt | parallel -j2 "{}"
+rm $TEMPDIR/$PREFIX.download.txt
+# trim
+fastp -w 16 -l 100 -i $TEMPDIR/$PREFIX.R1.fastq.gz -I $TEMPDIR/$PREFIX.R2.fastq.gz -o $TEMPDIR/$PREFIX.R1.tr.fq -O $TEMPDIR/$PREFIX.R2.tr.fq -j $TEMPDIR/$PREFIX.json
+rm $TEMPDIR/$PREFIX.R1.fastq.gz
+rm $TEMPDIR/$PREFIX.R2.fastq.gz
+# align
+bwa mem -t 30 $TEMPDIR/refGenome.fasta $TEMPDIR/$PREFIX.R1.tr.fq $TEMPDIR/$PREFIX.R2.tr.fq | samtools view -bh -F0x4 -q 10 - > $TEMPDIR/$PREFIX.unsorted.bam
+rm $TEMPDIR/$PREFIX.R1.tr.fq
+rm $TEMPDIR/$PREFIX.R2.tr.fq
+# sort
+samtools sort -O bam -@ 10 -T tempoSort -m 4G -o $TEMPDIR/$PREFIX.bam $TEMPDIR/$PREFIX.unsorted.bam
+rm $TEMPDIR/$PREFIX.unsorted.bam
+# convert to cram
+samtools view -T $TEMPDIR/refGenome.fasta -C -o $TEMPDIR/$PREFIX.cram $TEMPDIR/$PREFIX.bam
+samtools index -c -@ 10 $TEMPDIR/$PREFIX.cram
+rm $TEMPDIR/$PREFIX.bam
+done
+source deactivate
+```
+
+# SNP calling
+
+```{sh}
+source activate pureIonTorrent
+parallel -j12 "bcftools mpileup --annotate FORMAT/DP,FORMAT/AD --max-depth 1000 -Ou -I -f $TEMPDIR/refGenome.fasta -r Bhaga_{} $TEMPDIR/*.cram | bcftools call -mv -Ob -o $TEMPDIR/Bhaga_{}.bcf" ::: {1..12}
+for CURFILE in $TEMPDIR/Bhaga_*.bcf; do
+bcftools view -i 'QUAL>=20' $CURFILE > ${CURFILE//.bcf}.vcf
+done
+bcftools concat -o $TEMPDIR/bcftools.snps.vcf $TEMPDIR/Bhaga_*.vcf
+bgzip -f $TEMPDIR/bcftools.snps.vcf
+tabix -f -p vcf $TEMPDIR/bcftools.snps.vcf.gz
+cp $TEMPDIR/bcftools.snps.vcf.gz $RESULTS/
+cp $TEMPDIR/bcftools.snps.vcf.gz.tbi $RESULTS/
+source deactivate
+rm $TEMPDIR/Bhaga_*.vcf
+```
+
+# Filter and distances
+
+```{sh}
+cp $RESULTS/bcftools.snps.vcf.gz $TEMPDIR/
+rm $TEMPDIR/split_*.vcf
+LINESPERSPLITFILE=100000
+VCFHEADER=$(zcat $TEMPDIR/bcftools.snps.vcf.gz | head -n 1000000 | grep "^#")
+pigz -p 6 -c -d $TEMPDIR/bcftools.snps.vcf.gz | grep -v "^#" | awk -v TEMPODIR="$TEMPDIR" -v HEADER="$VCFHEADER" -v NUMLINES="$LINESPERSPLITFILE" 'BEGIN{LASTBIN="NA"}{CURBIN=int(NR/NUMLINES); if (CURBIN!=LASTBIN) {CUROUT=TEMPODIR"/split_"CURBIN".vcf"; print HEADER>CUROUT;LASTBIN=CURBIN}; print $0>CUROUT}'
+
+### filter and simplify tables
+rm $TEMPDIR/split_*.csv
+ls $TEMPDIR/split_*.vcf | parallel -j30 "Rscript $SCRIPTDIR/filterSNPsWithMAFnoGroupsConvertToLetter.R 10 1000 80 {} {.}.filt.csv --keepNumeric"
+cat $TEMPDIR/split_*.filt.csv | sed -n '1p; /PF_/!p' | sed 's+/media/localData/tempSVMtoja/++g' | sed 's/_cram//g' | awk '{gsub("ERR[[:digit:]]{7}_","",$0);print $0}' > $TEMPDIR/public.filt.csv
+pigz -p 4 -f $TEMPDIR/public.filt.csv
+mv $TEMPDIR/public.filt.csv.gz $RESULTS/
+rm $TEMPDIR/split_*.csv
+
+zcat $RESULTS/public.filt.csv.gz | wc -l
+# 6'993'522
+
+### filtered distances
+Rscript $SCRIPTDIR/getPairwiseSNPdistancesFromSimpleSNPtableCSV.R $RESULTS/public.filt.csv.gz $RESULTS/publicSNP.distances.csv
+mv $RESULTS/publicSNP.distances.matchCount.csv $RESULTS/publicSNP.numPerPair.csv
+
+## Visualize briefly
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $HELPERS/publicSampleTab.withColor.csv $RESULTS/public yes $RESULTS/publicSNP.distances.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $HELPERS/publicSampleTab.withLocationColor.csv $RESULTS/publicAltCol yes $RESULTS/publicSNP.distances.csv
+```
+
+# Extract SNPs that differentiate the phenotype and check how they look in our set
+
+```{sh}
+tail -n+2 $HELPERS/droughtSNPs.verified.csv | sed 's/"//g' | awk -F',' '{print $1}' | sort | uniq > $TEMPDIR/officialDroughtSNPs.txt
+awk 'BEGIN{print "PF_002\nFS_1_J_1"}{print $1}' $TEMPDIR/officialDroughtSNPs.txt > $TEMPDIR/officialDroughtSNPsGrep.txt
+
+# visualize the public data with the significant SNPs
+zcat $RESULTS/public.filt.csv.gz | sed 's/"//g' | grep -f $TEMPDIR/officialDroughtSNPsGrep.txt | gzip > $TEMPDIR/officialDroughtSNPs.public.filt.csv.gz
+Rscript $SCRIPTDIR/getPairwiseSNPdistancesFromSimpleSNPtableCSV.R $TEMPDIR/officialDroughtSNPs.public.filt.csv.gz $TEMPDIR/officialDroughtSNPs.public.filt.distances.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $HELPERS/publicSampleTab.withColor.csv $RESULTS/pubOnlyOfficialSNPs yes $TEMPDIR/officialDroughtSNPs.public.filt.distances.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $HELPERS/publicSampleTab.withLocationColor.csv $RESULTS/pubOnlyOfficialSNPsLocCol yes $TEMPDIR/officialDroughtSNPs.public.filt.distances.csv
+zcat $TEMPDIR/officialDroughtSNPs.public.filt.csv.gz | wc -l
+cp $TEMPDIR/officialDroughtSNPs.public.filt.csv.gz $RESULTS/
+
+zcat $RESULTS/officialDroughtSNPs.public.filt.csv.gz | tail -n+2 | cut -d, -f1 | sort | uniq > $TEMPDIR/foundThese.txt
+comm -23 $TEMPDIR/officialDroughtSNPs.txt $TEMPDIR/foundThese.txt
+# 62-1=61
+# missing: 15, check the vcf
+cp $RESULTS/bcftools.snps.vcf.gz $TEMPDIR/
+cp $RESULTS/bcftools.snps.vcf.gz.tbi $TEMPDIR/
+comm -23 $TEMPDIR/officialDroughtSNPs.txt $TEMPDIR/foundThese.txt | awk -F'__' '{print $1"\t"$2-1"\t"$2+1}' > $TEMPDIR/check.bed
+source activate pureIonTorrent
+bcftools view -R $TEMPDIR/check.bed $RESULTS/bcftools.snps.vcf.gz | grep -v "^#" | wc -l
+source deactivate
+# 9 are in the VCF
+# From 76, I find 70 in the almost unfiltered VCF and 61 after filtering for sufficient coverage in at least 80 % of the samples
+
+# search the SNPs in our data
+zcat $RESULTS/filt.csv.gz | fgrep -f $TEMPDIR/officialDroughtSNPsGrep.txt > $TEMPDIR/officialDroughtSNPsInOurData.csv
+gzip -c $TEMPDIR/officialDroughtSNPsInOurData.csv > $RESULTS/officialDroughtSNPsInOurData.csv.gz
+wc -l $TEMPDIR/officialDroughtSNPsInOurData.csv
+# 15-1=14
+
+### filtered distances
+Rscript $SCRIPTDIR/getPairwiseSNPdistancesFromSimpleSNPtableCSV.R $TEMPDIR/officialDroughtSNPsInOurData.csv $RESULTS/officialDroughtSNPs.distances.csv
+mv $RESULTS/officialDroughtSNPs.distances.matchCount.csv $RESULTS/officialDroughtSNPs.numPerPair.csv
+cp $TEMPDIR/officialDroughtSNPsInOurData.csv $RESULTS/
+
+### visualize
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.csv $RESULTS/officialDroughtSNPs yes $RESULTS/officialDroughtSNPs.distances.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.onlyAdult.csv $RESULTS/officialDroughtSNPsOnlyAdult yes $RESULTS/officialDroughtSNPs.distances.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.onlyJuvenile.csv $RESULTS/officialDroughtSNPsOnlyJuvenile yes $RESULTS/officialDroughtSNPs.distances.csv
+
+### test design
+Rscript $SCRIPTDIR/distanceAndDesign.R yes $BASEDIR/report/sampleTab.csv $HELPERS/envData.csv $HELPERS/nutrientData.csv $RESULTS/officialDroughtSNPs.distances.csv $RESULTS/design.officialDroughtSNPs
+
+### look at the actual values, % healthy alleles does not differ
+#Rscript $SCRIPTDIR/checkPublicSNPs.R $BASEDIR/report/sampleTab.csv $RESULTS/publicPhenoSNPsRes.csv.gz $RESULTS/publicPhenoSNPsInOurData.csv.gz $RESULTS/publicPhenoSNPs
+Rscript $SCRIPTDIR/checkOfficialPublicSNPs.R $BASEDIR/report/sampleTab.csv $HELPERS/droughtSNPs.complete.csv $RESULTS/officialDroughtSNPsInOurData.csv $RESULTS/officialDroughtSNPs
+# subset to the ones used in the private data
+tail -n+2 $TEMPDIR/officialDroughtSNPsInOurData.csv | cut -d, -f1 | sort | uniq | awk 'BEGIN{print "PF_002"}{print $1}' > $TEMPDIR/getThese.txt
+zcat $RESULTS/public.filt.csv.gz | sed 's/"//g' | grep -f $TEMPDIR/getThese.txt > $RESULTS/officialDroughtSNPsInOurData.public.filt.csv
+Rscript $SCRIPTDIR/checkOfficialPublicSNPsPublicData.R $HELPERS/publicSampleTab.withColor.csv $HELPERS/droughtSNPs.complete.csv $RESULTS/officialDroughtSNPsInOurData.public.filt.csv $RESULTS/officialDroughtSNPsInOurDataPublic
+
+ls -lhrt $RESULTS/officialDroughtSNPs*.csv
+ls -lhrt $RESULTS/officialDroughtSNPsInOurDataPublic*.csv
+```
+
+
+
+
+
+
+
+

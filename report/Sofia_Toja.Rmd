@@ -1,0 +1,530 @@
+# Some variables
+
+```{sh}
+export PATH="$HOME/miniconda3/bin:$HOME/R-4.2.3/bin:$PATH"
+BASEDIR="/media/pure/SofiaVanMoorsel_Toja"
+HELPERS="$BASEDIR/GitIgnore_helpers"
+RAWDAT="$BASEDIR/GitIgnore_rawData"
+RESULTS="$BASEDIR/GitIgnore_results"
+RESULTSKMER="$BASEDIR/GitIgnore_results_kmer"
+SCRIPTDIR="$BASEDIR/scripts"
+TEMPDIR="/media/localData/tempSVMtoja"
+mkdir -p $TEMPDIR
+```
+
+# Pannzer annotation online (GO terms for Bhaga)
+
+```{sh}
+Rscript $SCRIPTDIR/simplifyPannzer.R $HELPERS/Bhaga.Pannzer.anno.txt.gz $HELPERS/Bhaga.Pannzer.simplified.csv
+gzip -f $HELPERS/Bhaga.Pannzer.simplified.csv
+```
+
+# Sample table
+
+```{r}
+sampleTab <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/metadata.csv", header = TRUE, stringsAsFactors = FALSE, row.names = 1)
+indData <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/individualData.csv", header = TRUE, stringsAsFactors = FALSE, row.names = 1)
+commonRows <- intersect(rownames(sampleTab), rownames(indData))
+for (curCol in colnames(indData)) {
+  sampleTab[[curCol]] <- NA
+  sampleTab[commonRows, curCol] <- indData[commonRows, curCol]
+}
+allSites <- unique(sampleTab$site)
+siteToColor <- c("#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d", "#666666", "#a6cee3", "#1f78b4")
+#siteToColor <- RColorBrewer::brewer.pal(length(allSites), "Set3")
+names(siteToColor) <- allSites
+sampleTab$color <- siteToColor[sampleTab$site]
+sampleTab$pch <- c("adult" = "20", "juvenil" = "18")[sampleTab$stage]
+sampleTab$isJuv <- as.numeric(sampleTab$stage == "juvenil")
+write.csv(sampleTab, "/media/pure/SofiaVanMoorsel_Toja/report/sampleTab.csv")
+
+pdf("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_results/legend_adultDots_juvenileDiamonds.pdf", height = 4, width = 4)
+plot.new()
+legend("center", fill = siteToColor, legend = names(siteToColor))
+invisible(dev.off())
+```
+
+# Geographic distances
+
+```{r}
+library("geosphere") # geo distance
+sampleTab <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/metadata.csv", header = TRUE, stringsAsFactors = FALSE, row.names = 1)
+myLocs <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/siteLocation.csv", row.names = 1, header = TRUE, stringsAsFactors = FALSE)
+pairwiseDistance <- matrix(0, nrow = nrow(myLocs), ncol = nrow(myLocs), dimnames = list(rownames(myLocs), rownames(myLocs)))
+for (i in 1:(nrow(myLocs)-1)) {
+  for (j in (i+1):nrow(myLocs)) {
+    pairwiseDistance[rownames(myLocs)[i], rownames(myLocs)[j]] <- distm(c(myLocs$lon[i], myLocs$lat[i]), c(myLocs$lon[j], myLocs$lat[j]), fun = distHaversine)
+  }
+}
+pairwiseDistance <- log10(pairwiseDistance+1)
+pairwiseDistance <- as.matrix(Matrix::forceSymmetric(as.matrix(pairwiseDistance), uplo="U"))
+write.csv(pairwiseDistance, "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/geographicDistances.csv")
+pairwiseDistanceBySample <- pairwiseDistance[sampleTab$site, sampleTab$site]
+rownames(pairwiseDistanceBySample) <- rownames(sampleTab)
+colnames(pairwiseDistanceBySample) <- rownames(sampleTab)
+write.csv(pairwiseDistanceBySample, "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/geographicDistancesRepBySample.csv")
+```
+
+# Plot map
+
+```{r}
+library("maps")
+siteToColor # from above
+myLocs <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/siteLocation.csv", row.names = 1, header = TRUE, stringsAsFactors = FALSE)
+myLocs$color <- siteToColor[rownames(myLocs)]
+pdf("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/site.map.pdf", width = 18, height =10)
+map("world", region = "Switzerland", bg="white")#, xlim = range(sampleTab$lon), ylim = range(sampleTab$lat))
+points(myLocs$lon, myLocs$lat, pch=16, cex=1, col=myLocs$color)
+invisible(dev.off())
+# plot nice map
+library("bfsMaps") # https://cran.r-project.org/web/packages/bfsMaps/vignettes/bfsMapsCompanion.pdf
+library("rgdal")
+#url <- "https://www.bfs.admin.ch/bfs/de/home/statistiken/regionalstatistik/kartengrundlagen/basisgeometrien.assetdetail.24025646.html"
+#DownloadBfSMaps(url=url, path="/home/marc/Downloads/0_mapData")
+options(bfsMaps.base="/home/marc/Downloads/0_mapData/2023_GEOM_TK")
+#PlotCH()#fails
+
+myLocs <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/siteLocation.csv", row.names = 1, header = TRUE, stringsAsFactors = FALSE)
+myLocs$color <- siteToColor[rownames(myLocs)]
+myLocs$popName <- rownames(myLocs)
+coordinates(myLocs) <- c("lon", "lat")
+proj4string(myLocs) <- CRS("+init=epsg:4326") # WGS 84
+CRS.new <- CRS("+proj=somerc +lat_0=46.9524056 +lon_0=7.43958333 +ellps=bessel +x_0=2600000 +y_0=1200000 +towgs84=674.374,15.056,405.346 +units=m +k_0=1 +no_defs")
+newCoords <- spTransform(myLocs, CRS.new)
+newSampleTab <- as.data.frame(newCoords)
+
+pdf("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/site.map.pdf", width = 18, height =10)
+PlotKant(border="grey70")
+AddLakes(col="cornflowerblue")#, border="grey70")
+AddRivers(col="cornflowerblue")
+points(newSampleTab$lon, newSampleTab$lat, pch=21, cex=2, col = "black", bg = newSampleTab$color)
+text(newSampleTab$lon, newSampleTab$lat, labels = newSampleTab$popName)
+invisible(dev.off())
+```
+
+# Convert kmer kinship to distances
+
+```{sh}
+cut -f2 $RAWDAT/kmers_list_paths_BaselBeechMonitoring.txt > $TEMPDIR/sampleOrder.txt
+Rscript $SCRIPTDIR/modifyPipelineKinship.R $TEMPDIR/sampleOrder.txt $RAWDAT/kmers_table_BaselBeechMonitoring.kinship $TEMPDIR/kmers.distances.csv
+cp $TEMPDIR/kmers.distances.csv $RESULTS/
+```
+
+# Convert King files to distance-like matrices, ah, king was only within population
+
+```{sh}
+Rscript $SCRIPTDIR/convertKingToMatrices.R $BASEDIR/report/sampleTab.csv $HELPERS/BaselBeechMonitoring_king.kin $RESULTS/king
+```
+
+# Filter VCF and get pairwise complete distances from VCF and filtered tables
+
+```{sh}
+CURVCF="$TEMPDIR/snps.vcf.gz"
+cp $RAWDAT/plink_BGC_genotype_fs_Toja_data_filter_all_sites_chr.vcf.gz $CURVCF
+rm $TEMPDIR/split_*.vcf
+LINESPERSPLITFILE=100000
+VCFHEADER=$(zcat $CURVCF | head -n 1000000 | grep "^#")
+pigz -p 6 -c -d $CURVCF | grep -v "^#" | awk -v TEMPODIR="$TEMPDIR" -v HEADER="$VCFHEADER" -v NUMLINES="$LINESPERSPLITFILE" 'BEGIN{LASTBIN="NA"}{CURBIN=int(NR/NUMLINES); if (CURBIN!=LASTBIN) {CUROUT=TEMPODIR"/split_"CURBIN".vcf"; print HEADER>CUROUT;LASTBIN=CURBIN}; print $0>CUROUT}'
+
+zcat $CURVCF | head -n 1000 | fgrep CHROM | tr '\t' '\n' | grep "^FS" | wc -l 
+
+### filter and simplify tables
+rm $TEMPDIR/split_*.csv
+ls $TEMPDIR/split_*.vcf | parallel -j30 "Rscript $SCRIPTDIR/filterSNPsWithMAFnoGroupsConvertToLetterNoCov.R 90 {} {.}.filt.csv --keepNumeric"
+ls $TEMPDIR/split_*.vcf | parallel -j30 "Rscript $SCRIPTDIR/filterSNPsWithMAFn¦oGroupsConvertToLetterNoCov.R 90 {} {.}.filt.letters.csv"
+cat $TEMPDIR/split_*.filt.csv | sed -n '1p; /FS_/!p' > $TEMPDIR/filt.csv
+cat $TEMPDIR/split_*.filt.letters.csv | sed -n '1p; /FS_/!p' > $TEMPDIR/filt.letters.csv
+pigz -p 4 -f $TEMPDIR/filt.letters.csv
+pigz -p 4 -f $TEMPDIR/filt.csv
+mv $TEMPDIR/filt.*.gz $RESULTS/
+rm $TEMPDIR/split_*.csv
+
+### filtered distances
+Rscript $SCRIPTDIR/getPairwiseSNPdistancesFromSimpleSNPtableCSV.R $RESULTS/filt.csv.gz $RESULTS/filtSNP.distances.csv
+mv $RESULTS/filtSNP.distances.matchCount.csv $RESULTS/filtSNP.numPerPair.csv
+
+## Visualize briefly
+fgrep -v juvenil $BASEDIR/report/sampleTab.csv > $BASEDIR/report/sampleTab.onlyAdult.csv
+fgrep -v adult $BASEDIR/report/sampleTab.csv > $BASEDIR/report/sampleTab.onlyJuvenile.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.csv $RESULTS/distances yes $RESULTS/filtSNP.distances.csv $RESULTS/kmers.distances.csv $HELPERS/geographicDistancesRepBySample.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.onlyAdult.csv $RESULTS/distancesOnlyAdult yes $RESULTS/filtSNP.distances.csv $RESULTS/kmers.distances.csv $HELPERS/geographicDistancesRepBySample.csv
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.onlyJuvenile.csv $RESULTS/distancesOnlyJuvenile yes $RESULTS/filtSNP.distances.csv $RESULTS/kmers.distances.csv $HELPERS/geographicDistancesRepBySample.csv
+```
+
+# Check how king and the other distances compare, only works within site
+
+```{sh}
+Rscript $SCRIPTDIR/compareDistancesWithinSite.R $BASEDIR/report/sampleTab.csv $RESULTS/distancesWithinSite yes $RESULTS/*.distances.csv
+```
+
+# Distances and design
+
+```{sh}
+Rscript $SCRIPTDIR/distanceAndDesign.R yes $BASEDIR/report/sampleTab.csv $HELPERS/envData.csv $HELPERS/nutrientData.csv $RESULTS/filtSNP.distances.csv $RESULTS/design.filtSNPs
+Rscript $SCRIPTDIR/distanceAndDesign.R yes $BASEDIR/report/sampleTab.csv $HELPERS/envData.csv $HELPERS/nutrientData.csv $RESULTS/kmers.distances.csv $RESULTS/design.kmer
+
+# also the gemma distances from below
+Rscript $SCRIPTDIR/distanceAndDesign.R yes $BASEDIR/report/sampleTab.csv $HELPERS/envData.csv $HELPERS/nutrientData.csv $RESULTS/forGemmaDepths.both.distances.csv $RESULTS/design.gemma
+```
+
+# Check high relatedness pairs from Dom
+
+The high relatedness pairs are similar in the other metrics.
+
+```{sh}
+$HELPERS/high_relatedness_pairs.txt
+```
+
+looking at the hclust, there seem to be some adult<>juventile pairings 
+
+# Collect
+
+```{sh}
+COLLECT="$HOME/Downloads/forTojaV1"
+mkdir -p $COLLECT/0_data
+mkdir -p $COLLECT/1_distanceComparison/withinSitePlots
+mkdir -p $COLLECT/2_distanceVisualizations
+mkdir -p $COLLECT/3_distanceInResponseToDesignAndEnvVars
+mkdir -p $COLLECT/4_variationInResponseToDesignAndEnvVars/rawPsignificantPlots
+
+cp $RESULTS/filt.csv.gz $COLLECT/0_data/
+cp $RESULTS/*.distances.csv $COLLECT/0_data/
+cp $BASEDIR/report/sampleTab.csv $COLLECT/0_data/
+cp $HELPERS/envData.csv $COLLECT/0_data/
+cp $HELPERS/nutrientData.csv $COLLECT/0_data/
+
+cp $RESULTS/distancesWithinSite.distanceCorrelations.pdf $COLLECT/1_distanceComparison/
+cp $RESULTS/distancesWithinSite.allMantelTests.csv $COLLECT/1_distanceComparison/
+cp $RESULTS/distances.ws.*.pdf $COLLECT/1_distanceComparison/withinSitePlots/
+
+cp -r $RESULTS/distances $COLLECT/2_distanceVisualizations/
+cp -r $RESULTS/distancesOnlyAdult $COLLECT/2_distanceVisualizations/
+cp -r $RESULTS/distancesOnlyJuvenile $COLLECT/2_distanceVisualizations/
+rm $COLLECT/2_distanceVisualizations/*/isoMDS*.pdf
+rm $COLLECT/2_distanceVisualizations/*/*geographicDistancesRepBySample.pdf
+cp $RESULTS/legend_adultDots_juvenileDiamonds.pdf $COLLECT/2_distanceVisualizations/
+
+cp $RESULTS/design.*.perm.design.csv $COLLECT/3_distanceInResponseToDesignAndEnvVars/
+cp $RESULTS/design.*.perm.envAndSoil.csv $COLLECT/3_distanceInResponseToDesignAndEnvVars/
+
+cp $RESULTS/design.*.gved.percSS.csv $COLLECT/4_variationInResponseToDesignAndEnvVars/
+cp $RESULTS/design.*.gved.FDR.csv $COLLECT/4_variationInResponseToDesignAndEnvVars/
+cp $RESULTS/design.*.gved.Pval.csv $COLLECT/4_variationInResponseToDesignAndEnvVars/
+cp $RESULTS/design.*.gved.*.pdf $COLLECT/4_variationInResponseToDesignAndEnvVars/rawPsignificantPlots/
+cp $RESULTS/design.*.centroidDistance* $COLLECT/4_variationInResponseToDesignAndEnvVars/
+cp $RESULTS/design.*.aveDistToCentByStage.csv $COLLECT/4_variationInResponseToDesignAndEnvVars/
+```
+
+
+# Allele-depths instead of genotypes, but use the SNPs filtered above
+
+```{sh}
+zcat $RESULTS/filt.csv.gz | tail -n+2 | cut -d, -f1 | awk -F'__' '{print $1"_"$2}' | sort | uniq > $TEMPDIR/passedPositions.txt
+wc -l $TEMPDIR/passedPositions.txt
+# 2476200
+
+zcat $RAWDAT/allele_depth_BaselBeechMonitoring_chr.txt.gz | fgrep -w -f $TEMPDIR/passedPositions.txt > $TEMPDIR/alleleDepthPassed.tsv
+wc -l $TEMPDIR/alleleDepthPassed.tsv
+# 2476200
+
+cut -f2 $RAWDAT/kmers_list_paths_BaselBeechMonitoring.txt > $TEMPDIR/sampleOrder.txt
+Rscript $SCRIPTDIR/getGemmaInputFromAlleleDepths.R $TEMPDIR/sampleOrder.txt $TEMPDIR/alleleDepthPassed.tsv $TEMPDIR/forGemmaAlleleFreqs.csv
+gzip -c $TEMPDIR/forGemmaAlleleFreqs.csv > $RESULTS/forGemmaAlleleFreqs.csv.gz
+```
+
+# GEMMA (finally not used but I used the input files below as well)
+
+## Installation
+
+```{sh}
+wget https://github.com/genetics-statistics/GEMMA/releases/download/v0.98.5/gemma-0.98.5-linux-static-AMD64.gz
+gunzip gemma-0.98.5-linux-static-AMD64.gz
+sudo mv gemma-0.98.5-linux-static-AMD64 /usr/local/bin
+sudo chmod +x /usr/local/bin/gemma-0.98.5-linux-static-AMD64
+sudo ln -s /usr/local/bin/gemma-0.98.5-linux-static-AMD64 /usr/local/bin/gemma
+```
+
+## Prepare files, put gzuw22 as first, will be done single, do verlichtung as average, the phenotypes should not be correlated for the mlmm
+
+```{sh}
+Rscript $SCRIPTDIR/prepareInputForGemma.R isJuv $BASEDIR/report/sampleTab.csv $RESULTS/filt.csv.gz $TEMPDIR/forGemma.both
+Rscript $SCRIPTDIR/prepareInputForGemma.R isJuv $BASEDIR/report/sampleTab.csv $TEMPDIR/forGemmaAlleleFreqs.csv $TEMPDIR/forGemmaDepths.both --providedFreqs
+
+Rscript $SCRIPTDIR/prepareInputForGemma.R height $BASEDIR/report/sampleTab.onlyJuvenile.csv $RESULTS/filt.csv.gz $TEMPDIR/forGemma.juvenile
+Rscript $SCRIPTDIR/prepareInputForGemma.R gzuw22 $BASEDIR/report/sampleTab.onlyAdult.csv $RESULTS/filt.csv.gz $TEMPDIR/forGemma.adult
+Rscript $SCRIPTDIR/prepareInputForGemma.R verl18,verl19,verl20,verl21,verl22,verl23,verl24,verl25 $BASEDIR/report/sampleTab.onlyAdult.csv $RESULTS/filt.csv.gz $TEMPDIR/forGemma.adultVerl --average
+
+Rscript $SCRIPTDIR/prepareInputForGemma.R height $BASEDIR/report/sampleTab.onlyJuvenile.csv $TEMPDIR/forGemmaAlleleFreqs.csv $TEMPDIR/forGemmaDepths.juvenile --providedFreqs
+Rscript $SCRIPTDIR/prepareInputForGemma.R gzuw22 $BASEDIR/report/sampleTab.onlyAdult.csv $TEMPDIR/forGemmaAlleleFreqs.csv $TEMPDIR/forGemmaDepths.adult --providedFreqs
+Rscript $SCRIPTDIR/prepareInputForGemma.R verl18,verl19,verl20,verl21,verl22,verl23,verl24,verl25 $BASEDIR/report/sampleTab.onlyAdult.csv $TEMPDIR/forGemmaAlleleFreqs.csv $TEMPDIR/forGemmaDepths.adultVerl --average --providedFreqs
+```
+
+## Estimate kinship
+
+-gk 1 means centered relatedness matrix, the manual says: "If the SNP effect size does not depend on its minor allele frequency, then the centered genotype matrix is preferred. In our previous experience based on a limited examples, we typically find the centered genotype matrix provides better control for population structure in lower organisms, and the two matrices seem to perform similarly in humans."
+
+```{sh}
+for PREFIX in forGemma.both forGemmaDepths.both forGemma.juvenile forGemma.adult forGemmaDepths.juvenile forGemmaDepths.adult forGemma.adultVerl forGemmaDepths.adultVerl; do
+gemma -g $TEMPDIR/$PREFIX.geno.csv -p $TEMPDIR/$PREFIX.pheno.tsv -gk 1 -outdir $TEMPDIR -o $PREFIX.kinship
+#$TEMPDIR/$PREFIX.kinship.cXX.txt # the centered kinship matrix
+done
+ls -lhrt $TEMPDIR/*.kinship.cXX.txt
+```
+
+## Eigendecomposition, not used at the moment
+
+```{sh}
+for PREFIX in forGemma.both forGemmaDepths.both forGemma.juvenile forGemma.adult forGemmaDepths.juvenile forGemmaDepths.adult forGemma.adultVerl forGemmaDepths.adultVerl; do
+gemma -g $TEMPDIR/$PREFIX.geno.csv -p $TEMPDIR/$PREFIX.pheno.tsv -k $TEMPDIR/$PREFIX.kinship.cXX.txt -eigen -outdir $TEMPDIR -o $PREFIX.eigen
+# $TEMPDIR/$PREFIX.eigen.eigenD.txt # eigenvalues
+# $TEMPDIR/$PREFIX.eigen.eigenU.txt # eigenvectors
+done
+ls -lhrt $TEMPDIR/*.eigen.eigenD.txt
+```
+
+## Run models
+
+```{sh}
+for PREFIX in forGemma.both forGemmaDepths.both forGemma.juvenile forGemma.adult forGemmaDepths.juvenile forGemmaDepths.adult forGemma.adultVerl forGemmaDepths.adultVerl; do
+gemma -g $TEMPDIR/$PREFIX.geno.csv -p $TEMPDIR/$PREFIX.pheno.tsv -lm 4 -outdir $TEMPDIR -o $PREFIX.lm
+# $TEMPDIR/$PREFIX.lm.assoc.txt
+gemma -g $TEMPDIR/$PREFIX.geno.csv -p $TEMPDIR/$PREFIX.pheno.tsv -k $TEMPDIR/$PREFIX.kinship.cXX.txt -lmm 4 -outdir $TEMPDIR -o $PREFIX.ullm
+# $TEMPDIR/$PREFIX.ullm.assoc.txt
+#if [[ $PREFIX =~ "adult" ]]; then
+#gemma -g $TEMPDIR/$PREFIX.geno.csv -p $TEMPDIR/$PREFIX.pheno.tsv -n 2 3 4 5 6 7 8 9 -k $TEMPDIR/$PREFIX.kinship.cXX.txt -lmm 4 -outdir $TEMPDIR -o $PREFIX.mllm
+# $TEMPDIR/$PREFIX.mllm.assoc.txt
+#fi
+done
+ls -lhrt $TEMPDIR/*.assoc.txt
+pigz -f -p4 $TEMPDIR/*.assoc.txt
+cp $TEMPDIR/*.assoc.txt.gz $RESULTS/
+```
+
+## Visualize the GEMMA kinship matrices
+
+```{sh}
+for PREFIX in forGemma.both forGemmaDepths.both forGemma.juvenile forGemma.adult forGemmaDepths.juvenile forGemmaDepths.adult; do
+Rscript $SCRIPTDIR/modifyPipelineKinship.R $TEMPDIR/$PREFIX.sampleOrder.txt $TEMPDIR/$PREFIX.kinship.cXX.txt $RESULTS/$PREFIX.distances.csv
+done
+
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.csv $RESULTS/distances yes $RESULTS/filtSNP.distances.csv $RESULTS/kmers.distances.csv $RESULTS/forGemma.both.distances.csv $RESULTS/forGemmaDepths.both.distances.csv $HELPERS/geographicDistancesRepBySample.csv
+
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.onlyAdult.csv $RESULTS/distancesOnlyAdult yes $RESULTS/filtSNP.distances.csv $RESULTS/kmers.distances.csv $RESULTS/forGemma.adult.distances.csv $RESULTS/forGemmaDepths.adult.distances.csv $HELPERS/geographicDistancesRepBySample.csv
+
+Rscript $SCRIPTDIR/visualizeAndCompareDistanceMatricesV2.R $BASEDIR/report/sampleTab.onlyJuvenile.csv $RESULTS/distancesOnlyJuvenile yes $RESULTS/filtSNP.distances.csv $RESULTS/kmers.distances.csv $RESULTS/forGemma.juvenile.distances.csv $RESULTS/forGemmaDepths.juvenile.distances.csv $HELPERS/geographicDistancesRepBySample.csv
+```
+
+# Check for SNP differentiation by design with a regular GLM, it seems that the lm and ullm results for the site comparison are actually identical above
+
+```{sh}
+Rscript $SCRIPTDIR/compareGroups.R $BASEDIR/report/sampleTab.csv $RESULTS/filt.csv.gz $RESULTS/groupDiff
+Rscript $SCRIPTDIR/compareGroupsFreqs.R $BASEDIR/report/sampleTab.csv $TEMPDIR/forGemma.both.sampleOrder.txt $TEMPDIR/forGemma.both.geno.csv $RESULTS/groupDiffFreq
+Rscript $SCRIPTDIR/compareGroupsFreqs.R $BASEDIR/report/sampleTab.csv $TEMPDIR/forGemmaDepths.both.sampleOrder.txt $TEMPDIR/forGemmaDepths.both.geno.csv $RESULTS/groupDiffFreqDepths
+```
+
+# Do the same type of plotting as for the assoc files
+
+```{sh}
+for CURFILE in $RESULTS/groupDiff*.test.csv.gz; do
+PREFIX=$(basename $CURFILE .test.csv.gz)
+Rscript $SCRIPTDIR/checkGroupFile.R $HELPERS/chromSizes.txt $CURFILE $RESULTS/$PREFIX
+done
+```
+
+# Pairwise population comparisons and within population generation comparisons
+
+```{sh}
+Rscript $SCRIPTDIR/compareGroupsWithin.R $BASEDIR/report/sampleTab.csv $RESULTS/filt.csv.gz $RESULTS/withinDiff
+Rscript $SCRIPTDIR/compareGroupsFreqsWithin.R $BASEDIR/report/sampleTab.csv $TEMPDIR/forGemma.both.sampleOrder.txt $TEMPDIR/forGemma.both.geno.csv $RESULTS/withinDiffFreq
+Rscript $SCRIPTDIR/compareGroupsFreqsWithin.R $BASEDIR/report/sampleTab.csv $TEMPDIR/forGemmaDepths.both.sampleOrder.txt $TEMPDIR/forGemmaDepths.both.geno.csv $RESULTS/withinDiffFreqDepths
+#===  2025 Nov 13 01:40:24 PM === Keeping 2476200 SNPs with at least 5 calls per group.
+#===  2025 Nov 13 06:52:29 PM === Keeping 2475496 SNPs with at least 5 calls per group.
+#===  2025 Nov 13 11:55:37 PM === Keeping 2476199 SNPs with at least 5 calls per group.
+```
+
+# Just summarize the significant SNPs in a table/heatmap
+
+```{sh}
+for CURFILE in $RESULTS/withinDiff*.test.csv.gz; do
+PREFIX=$(basename $CURFILE .test.csv.gz)
+Rscript $SCRIPTDIR/checkWithinFile.R $BASEDIR/report/sampleTab.csv $HELPERS/chromSizes.txt $CURFILE $RESULTS/$PREFIX
+done
+#===  2025 Nov 17 04:09:14 PM === Keeping 156636 SNPs with at least one P < 0.00001 
+#===  2025 Nov 17 04:09:29 PM === Keeping 131242 SNPs with at least one P < 0.00001 
+#===  2025 Nov 17 04:09:43 PM === Keeping 130468 SNPs with at least one P < 0.00001 
+```
+
+# Collect
+
+```{sh}
+COLLECT="$HOME/Downloads/forTojaV1"
+mkdir -p $COLLECT/5_gwasPhenotypes
+mkdir -p $COLLECT/6_gwasDesign
+
+cp $RESULTS/forGemmaDepths.*.pdf $COLLECT/5_gwasPhenotypes/
+cp $RESULTS/groupDiffFreqDepths*.summary.csv $COLLECT/6_gwasDesign/
+cp $RESULTS/groupDiffFreqDepths.*.pdf $COLLECT/6_gwasDesign/
+```
+
+# Check what's the site differentiation on Bhaga 9
+
+```{sh}
+# matching reference set
+zcat $HELPERS/Bhaga_genes.gff3.gz | grep -v '^#' | awk '{if ($3=="gene") {print $1"\t"$4"\t"$5"\t"$NF}}' | sed 's/ID=//g' | sed 's/;.*//g' > $TEMPDIR/genes.bed
+bedtools intersect -a $TEMPDIR/genes.bed -b $TEMPDIR/testedSites.bed | awk '{print $NF}' | sort | uniq > $TEMPDIR/referenceGenes.txt
+wc -l $TEMPDIR/referenceGenes.txt
+
+# find the region by hand
+sed 's/"//g' $RESULTS/groupDiffFreqDepths.test.strongest.csv | grep "^Bhaga_9__33" | awk -F',' '{if (($2>20)&&($5<1e-10)) {print $1}}' | wc -l
+sed 's/"//g' $RESULTS/groupDiffFreqDepths.test.strongest.csv | grep "^Bhaga_9__33" | awk -F',' '{if (($2>20)&&($5<1e-15)) {print $1}}' | wc -l
+sed 's/"//g' $RESULTS/groupDiffFreqDepths.test.strongest.csv | grep "^Bhaga_9__33" | awk -F',' '{if (($2>20)&&($5<1e-15)) {print $1}}'
+# Bhaga_9:33532165-33890072
+# Pluc-minus 50 kb:
+# Bhaga_9:33482165-33940072
+
+zcat $HELPERS/Bhaga_genes.gff3.gz | grep -v '^#' | awk '{if (($3=="gene")&&($1=="Bhaga_9")&&($4>33482165)&&($5<33940072)) {print $NF}}' | sed 's/ID=//g' | sed 's/;.*//g' | sort | uniq > $TEMPDIR/genesInRegion.txt
+wc -l $TEMPDIR/genesInRegion.txt
+# 58 genes
+zcat $HELPERS/Bhaga.Pannzer.simplified.csv.gz | fgrep -f $TEMPDIR/genesInRegion.txt | gzip > $RESULTS/genesInRegion.Pannzer.csv.gz
+
+# GO enrichment
+mkdir -p $RESULTS/enrichment
+Rscript $SCRIPTDIR/enrichment.R $HELPERS/Bhaga.Pannzer.simplified.csv.gz $TEMPDIR/genesInRegion.txt $TEMPDIR/referenceGenes.txt $RESULTS/enrichment/genesInRegion
+rm $RESULTS/enrichment/ALL*
+
+# Get the genes directly
+sed 's/"//g' $RESULTS/groupDiffFreqDepths.test.strongest.csv | grep "^Bhaga_9__33" | awk -F',' '{if (($2>20)&&($5<1e-15)) {print $1}}' | awk -F'__' '{print $1"\t"$2"\t"$2"\t"$1"__"$2}' > $TEMPDIR/significantSites.bed
+bedtools intersect -a $TEMPDIR/genes.bed -b $TEMPDIR/significantSites.bed | awk '{print $NF}' | sort | uniq > $TEMPDIR/significantGenes.txt
+wc -l $TEMPDIR/significantGenes.txt
+zcat $HELPERS/Bhaga.Pannzer.simplified.csv.gz | fgrep -f $TEMPDIR/significantGenes.txt | gzip > $RESULTS/significantGenesInRegion.Pannzer.csv.gz
+zcat $RESULTS/significantGenesInRegion.Pannzer.csv.gz
+```
+
+# In more general, check the phenotype GWAS and do a GO-term enrichment
+
+## Matching reference set
+
+```{sh}
+zcat $HELPERS/Bhaga_genes.gff3.gz | grep -v '^#' | awk '{if ($3=="gene") {print $1"\t"$4"\t"$5"\t"$NF}}' | sed 's/ID=//g' | sed 's/;.*//g' > $TEMPDIR/genes.bed
+bedtools intersect -a $TEMPDIR/genes.bed -b $TEMPDIR/testedSites.bed | awk '{print $NF}' | sort | uniq > $TEMPDIR/referenceGenes.txt
+wc -l $TEMPDIR/referenceGenes.txt
+```
+
+## Extract SNPs, get genes, do an SI table and GO enrichment
+
+```{sh}
+mkdir -p $RESULTS/enrichment
+
+for PREFIX in forGemmaDepths.juvenile forGemmaDepths.adult forGemmaDepths.adultVerl; do
+sed 's/"//g' $RESULTS/$PREFIX.ullm.sig.csv | tail -n+2 | awk -F',' '{print $2"\t"$3"\t"$3"\t"$1}' > $TEMPDIR/$PREFIX.sigSites.bed
+bedtools intersect -wb -a $TEMPDIR/genes.bed -b $TEMPDIR/$PREFIX.sigSites.bed | awk 'BEGIN{print "SNP,gene"}{print $NF","$4}' > $RESULTS/$PREFIX.snpToGene.csv
+bedtools intersect -a $TEMPDIR/genes.bed -b $TEMPDIR/$PREFIX.sigSites.bed | awk '{print $NF}' | sort | uniq > $TEMPDIR/$PREFIX.sigGenes.txt
+awk 'BEGIN{print "\"description\""}{print $0"\""}' $TEMPDIR/$PREFIX.sigGenes.txt > $TEMPDIR/$PREFIX.sigGenesForGrep.txt
+zcat $HELPERS/Bhaga.Pannzer.simplified.csv.gz | fgrep -f $TEMPDIR/$PREFIX.sigGenesForGrep.txt > $RESULTS/$PREFIX.sigGenes.annot.csv
+Rscript $SCRIPTDIR/enrichment.R $HELPERS/Bhaga.Pannzer.simplified.csv.gz $TEMPDIR/$PREFIX.sigGenes.txt $TEMPDIR/referenceGenes.txt $RESULTS/enrichment/$PREFIX
+Rscript $SCRIPTDIR/doGWAStable.R $RESULTS/$PREFIX.snpToGene.csv $RESULTS/$PREFIX.ullm.sig.csv $RESULTS/$PREFIX.sigGenes.annot.csv $RESULTS/$PREFIX.tableForSI.csv
+done
+
+for PREFIX in forGemmaDepths.juvenile forGemmaDepths.adult forGemmaDepths.adultVerl; do
+NUMGENES=$(cat $TEMPDIR/$PREFIX.sigGenes.txt | wc -l)
+echo "$PREFIX: $NUMGENES"
+done
+rm $RESULTS/enrichment/ALL*
+```
+
+# Get coverage per sample from the allele-depth file
+
+```{sh}
+cp $RAWDAT/allele_depth_BaselBeechMonitoring_chr.txt.gz $TEMPDIR/allele_depth.txt.gz
+
+rm $TEMPDIR/split_*.depth
+LINESPERSPLITFILE=1000000
+DEPTHHEADER="chrom;pos;name;state;"$(cut -f2 $RAWDAT/kmers_list_paths_BaselBeechMonitoring.txt | tr '\n' ';' | sed 's/;$//g')
+pigz -p 6 -c -d $TEMPDIR/allele_depth.txt.gz | tr '\t' ';' | awk -v TEMPODIR="$TEMPDIR" -v HEADER="$DEPTHHEADER" -v NUMLINES="$LINESPERSPLITFILE" 'BEGIN{LASTBIN="NA"}{CURBIN=int(NR/NUMLINES); if (CURBIN!=LASTBIN) {CUROUT=TEMPODIR"/split_"CURBIN".depth"; print HEADER>CUROUT;LASTBIN=CURBIN}; print $0>CUROUT}'
+
+ls $TEMPDIR/split_*.depth | parallel -j15 "Rscript $SCRIPTDIR/getPerSampleCoverage.R {} {.}.cov"
+cat $TEMPDIR/split_*.cov | sed -n '1p; /numNotZero/!p' > $TEMPDIR/perSampleCoverageAll.csv
+
+echo $DEPTHHEADER > $TEMPDIR/alleleDepthPassedForCov.depth
+zcat $RAWDAT/allele_depth_BaselBeechMonitoring_chr.txt.gz | fgrep -w -f $TEMPDIR/passedPositions.txt | tr '\t' ';' >> $TEMPDIR/alleleDepthPassedForCov.depth
+Rscript $SCRIPTDIR/getPerSampleCoverage.R $TEMPDIR/alleleDepthPassedForCov.depth $TEMPDIR/perSampleCoveragePassed.csv
+
+cp $TEMPDIR/perSampleCoverageAll.csv $RESULTS/
+cp $TEMPDIR/perSampleCoveragePassed.csv $RESULTS/
+```
+```{r}
+myData <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_results/perSampleCoverageAll.csv", header = TRUE, stringsAsFactors = FALSE)
+myData <- aggregate(myData[,c("covSum", "numNotZero", "numTot")], by = list(sample = myData$sample), sum)
+out <- data.frame(
+  sample = myData$sample,
+  covOverall = myData$covSum/myData$numTot,
+  covAtCovSites = myData$covSum/myData$numNotZero,
+  stringsAsFactors = FALSE
+)
+range(out$covOverall)
+mean(out$covOverall)
+write.csv(out, "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/perSampleCoverageAllSites.csv")
+pdf("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/perSampleCoverageAllSites.pdf", height = 5, width = 5)
+hist(out$covOverall, las = 1, main = "", xlab = "Coverage (all sites)")
+abline(v=mean(out$covOverall), col = "red")
+invisible(dev.off())
+
+myData <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_results/perSampleCoveragePassed.csv", header = TRUE, stringsAsFactors = FALSE)
+myData <- aggregate(myData[,c("covSum", "numNotZero", "numTot")], by = list(sample = myData$sample), sum)
+out <- data.frame(
+  sample = myData$sample,
+  covOverall = myData$covSum/myData$numTot,
+  covAtCovSites = myData$covSum/myData$numNotZero,
+  stringsAsFactors = FALSE
+)
+range(out$covOverall)
+mean(out$covOverall)
+write.csv(out, "/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/perSampleCoverageUsedSites.csv")
+pdf("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_helpers/perSampleCoverageUsedSites.pdf", height = 5, width = 5)
+hist(out$covOverall, las = 1, main = "", xlab = "Coverage (used sites)")
+abline(v=mean(out$covOverall), col = "red")
+invisible(dev.off())
+```
+
+# Merge centroid distance from kmer and SNP analysis
+
+```{r}
+myDataSNPs <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_results/design.filtSNPs.centroidDistance.pairwise.csv", header = TRUE, stringsAsFactors = FALSE, row.names = 1)
+myDataKmer <- read.csv("/media/pure/SofiaVanMoorsel_Toja/GitIgnore_results/design.kmer.centroidDistance.pairwise.csv", header = TRUE, stringsAsFactors = FALSE, row.names = 1)
+common <- intersect(rownames(myDataSNPs), rownames(myDataKmer))
+myData <- cbind(myDataSNPs[common, "permuted"], myDataKmer[common, "permuted"])
+rownames(myData) <- common
+colnames(myData) <- c("SNPs", "Kmer")
+maskSNPs <- myData[,"SNPs"]<0.05
+maskKmer <- myData[,"Kmer"]<0.05
+myData <- as.data.frame(rbind(myData[maskSNPs & maskKmer,], myData[maskSNPs & (!maskKmer),], myData[(!maskSNPs) & maskKmer,]))
+myData$supPopA <- gsub("-.*", "", rownames(myData))
+myData$supPopB <- gsub(".*-", "", rownames(myData))
+myData$siteA <- gsub("_juvenil|_adult", "", myData$supPopA)
+myData$siteB <- gsub("_juvenil|_adult", "", myData$supPopB)
+myData$stageA <- gsub(paste0(paste0(unique(myData$siteA), "_"), collapse = "|"), "", myData$supPopA)
+myData$stageB <- gsub(paste0(paste0(unique(myData$siteB), "_"), collapse = "|"), "", myData$supPopB)
+diffBetwSite <- subset(myData, (siteA != siteB) & (stageA == stageB))
+diffWithSite <- subset(myData, (siteA == siteB) & (stageA != stageB))
+write.csv(diffBetwSite, "/media/pure/SofiaVanMoorsel_Toja/report/forTab4.csv", row.names = FALSE, quote = FALSE)
+```
+
+# Get tested SNP number (minus one for the header already considered)
+
+```{sh}
+zcat $RESULTS/forGemmaDepths.juvenile.ullm.assoc.txt.gz | wc -l
+zcat $RESULTS/forGemmaDepths.adult.ullm.assoc.txt.gz | wc -l
+zcat $RESULTS/forGemmaDepths.adultVerl.ullm.assoc.txt.gz | wc -l
+# 2008133
+# 1904863
+# 1967584
+```
+
+# Fst
+
+```{sh}
+#Rscript $SCRIPTDIR/runHierfstat.R site,stage $BASEDIR/report/sampleTab.csv $RESULTS/filt.csv.gz $RESULTS/filt.hierfstat
+Rscript $SCRIPTDIR/runHierfstat.R stage $BASEDIR/report/sampleTab.csv $RESULTS/filt.csv.gz $RESULTS/filt.hierfstat
+#===  2026 Feb 24 08:14:12 AM === Overall Fst = -0.000161897276054594 | FIS =  -0.284850250491964 
+#===  2026 Feb 24 08:16:26 AM === boot.ppfst lower and upper limit: -0.000201647426188753 -0.000119991406688563 
+```
