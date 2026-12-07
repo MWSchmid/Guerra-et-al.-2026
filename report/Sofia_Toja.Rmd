@@ -131,7 +131,7 @@ zcat $CURVCF | head -n 1000 | fgrep CHROM | tr '\t' '\n' | grep "^FS" | wc -l
 ### filter and simplify tables
 rm $TEMPDIR/split_*.csv
 ls $TEMPDIR/split_*.vcf | parallel -j30 "Rscript $SCRIPTDIR/filterSNPsWithMAFnoGroupsConvertToLetterNoCov.R 90 {} {.}.filt.csv --keepNumeric"
-ls $TEMPDIR/split_*.vcf | parallel -j30 "Rscript $SCRIPTDIR/filterSNPsWithMAFn¦oGroupsConvertToLetterNoCov.R 90 {} {.}.filt.letters.csv"
+ls $TEMPDIR/split_*.vcf | parallel -j30 "Rscript $SCRIPTDIR/filterSNPsWithMAFnoGroupsConvertToLetterNoCov.R 90 {} {.}.filt.letters.csv"
 cat $TEMPDIR/split_*.filt.csv | sed -n '1p; /FS_/!p' > $TEMPDIR/filt.csv
 cat $TEMPDIR/split_*.filt.letters.csv | sed -n '1p; /FS_/!p' > $TEMPDIR/filt.letters.csv
 pigz -p 4 -f $TEMPDIR/filt.letters.csv
